@@ -1,337 +1,565 @@
 # LMS Portal
 
-A complete Learning Management System with a Spring Boot REST API and a React front end. It supports three roles (Admin, Teacher, Student), JWT authentication, course and lesson management, server-scored quizzes, progress tracking, and downloadable PDF certificates.
+A full-stack Learning Management System with a Spring Boot REST API and a React + Vite front end. It supports three roles — **Admin**, **Teacher**, and **Student** — with JWT authentication, course and lesson management, server-scored quizzes and mock tests, Razorpay checkout with coupon discounts, progress tracking, notifications, PDF certificates and receipts, and public certificate verification.
 
-## Tech stack
+## Contents
 
-| Layer | Technology |
+- [Overview](#overview)
+- [Screenshots](#screenshots)
+- [Features by role](#features-by-role)
+- [Tech stack and versions](#tech-stack-and-versions)
+- [Project structure](#project-structure)
+- [Database](#database)
+- [API reference](#api-reference)
+- [Security design](#security-design)
+- [Setup](#setup)
+- [Secrets and `secrets.properties`](#secrets-and-secretsproperties)
+- [Demo accounts](#demo-accounts)
+- [Tests and verification](#tests-and-verification)
+
+## Overview
+
+The application is split into two independently runnable projects:
+
+- `backend/` — Spring Boot 3.4.5 REST API using Spring Security, Spring Data JPA, MySQL by default, H2 for a local `dev` profile, JJWT, and OpenPDF.
+- `frontend/` — React 18 single-page app using Vite 8, React Router 7, Axios, Tailwind CSS, and Lucide icons.
+
+`DataInitializer` seeds demo users, courses, lessons, quizzes, reviews, enrollments, mock tests, and mock attempts on startup, so the UI is useful immediately after a fresh database is created.
+
+Screenshots in this README were generated from the running app by a dev-only Playwright script. The script reads demo credentials from the seeder at runtime instead of duplicating them.
+
+## Screenshots
+
+All images are **1440 × 900** PNGs saved in [`screenshots/`](screenshots/). Generate them with:
+
+```bash
+cd frontend
+npx playwright install chromium   # first time only
+npm run screenshots
+```
+
+The script expects the frontend at `http://localhost:5173` and the API at `http://localhost:8080/api`. Set `LMS_FRONTEND_URL` if the frontend runs elsewhere.
+
+| File | View |
 | --- | --- |
-| Backend | Java 17, Spring Boot 3.4.5, Spring Security, Spring Data JPA, JWT (JJWT), Maven |
-| Database | MySQL 8 (default), H2 file database (optional `dev` profile) |
-| PDF | OpenPDF |
-| Frontend | React 18, Vite 8, React Router, Axios, Tailwind CSS, Lucide icons |
-| Validation | Jakarta Bean Validation |
+| [`login.png`](screenshots/login.png) | Public sign-in page |
+| [`dashboard.png`](screenshots/dashboard.png) | Student dashboard |
+| [`catalog.png`](screenshots/catalog.png) | Student course catalog |
+| [`payments.png`](screenshots/payments.png) | Student payment history |
+| [`mock-tests.png`](screenshots/mock-tests.png) | Student mock-test list |
+| [`mock-result.png`](screenshots/mock-result.png) | Mock-test result review |
+| [`analytics.png`](screenshots/analytics.png) | Teacher analytics |
+| [`revenue.png`](screenshots/revenue.png) | Admin revenue dashboard |
+| [`coupons.png`](screenshots/coupons.png) | Admin coupon manager |
+| [`notifications.png`](screenshots/notifications.png) | Notification dropdown |
+| [`verify.png`](screenshots/verify.png) | Public certificate verification |
 
-## Features
+The script lives at [`tools/screenshots.mjs`](tools/screenshots.mjs) and is registered as the `screenshots` npm script in [`frontend/package.json`](frontend/package.json).
 
-### Admin
-- Dashboard with user, course, enrollment, lesson and quiz counts
-- View and delete users
-- View and delete courses
-- Review platform revenue: totals, successful payments, per-course revenue, a 30-day chart and recent payments
-- Create, activate, deactivate and delete coupon codes from the admin Coupons page
+## Features by role
 
-### Teacher
-- Create, edit, publish/unpublish and delete their own courses, including setting a price (0 = free)
-- Manage lessons (title, text, YouTube URL, material URL, order)
-- Build quizzes with multiple options and one correct answer per question
-- View enrolled students, their progress, and completion status
+### Public
+
+- `/login` — email/password sign-in with show/hide password, demo-role quick-fill, and links to registration and password reset.
+- `/register` — student self-registration; the backend always assigns `STUDENT`.
+- `/forgot-password` and `/reset-password` — token-based password reset flow.
+- `/verify` — public certificate verification by code; shows student, course, and issue date for a valid code.
+- Catch-all 404 page.
+
+### Shared authenticated features
+
+- `/profile` — view name, email, role, and join date; update display name; change password with old-password verification.
+- Notification bell — polls unread count every 30 seconds, lists enrollment/quiz/certificate notifications, and supports mark-one and mark-all read.
+- Light/dark theme stored in `localStorage`.
+- Route guards restore the JWT session, redirect unauthenticated users, and prevent cross-role navigation.
 
 ### Student
-- Land on a personalized dashboard after login with enrolled, completed and certificate counts
-- Continue in-progress courses from dashboard cards with progress bars and quick **Continue** buttons
-- Get recommendations from enrolled categories, with a popular-course fallback
-- Browse published courses, filter by search text or category, and sort by newest, highest rated or most popular
-- Save courses to a wishlist with the heart button on any course card
-- Enroll in courses (free) or buy paid courses with Razorpay checkout, then view them under **My Courses**
-- Review all paid orders under **My Payments** and download a PDF receipt for successful payments
-- Apply coupon codes at checkout; discounts are recalculated on the server and shown on receipts
-- Read lessons, watch embedded YouTube videos, open lesson materials
-- Mark lessons complete and track progress
-- Take quizzes scored on the server (correct answers are never sent to the browser)
-- View course details, average ratings, review counts and student reviews
-- Enrolled students can publish and edit one rating/review per course
-- Download a PDF certificate after completing all lessons and passing all quizzes
 
-### Security
-- Register/login with JWT (24-hour tokens by default)
-- Reset a forgotten password with a 15-minute token link logged to the server console
-- Public registration always creates `STUDENT` accounts
-- Role-based route and API protection (`ADMIN`, `TEACHER`, `STUDENT`)
-- Passwords hashed with BCrypt
-- Global exception handler returns consistent JSON errors
-- CORS allows the frontend origin (`http://localhost:5173` by default)
+| Route | Features |
+| --- | --- |
+| `/student/dashboard` | Welcome summary, enrolled/completed/certificate counts, continue-learning cards, and course recommendations. |
+| `/student/catalog` | Paginated published courses (12/page), search, category filter, sorting, wishlist, free enrollment, and paid checkout. |
+| `/student/courses` | Enrolled courses, progress, completion badges, continue-learning links, and PDF certificate download. |
+| `/student/courses/:courseId` | Course details, price and coupon preview, reviews, enroll/buy, wishlist, and review submission/edit for enrolled students. |
+| `/student/courses/:courseId/learn` | Ordered lessons, text content, YouTube embed or external video link, materials, mark-complete, progress, quiz links, and certificate download when eligible. |
+| `/student/quizzes/:quizId` | Server-scored quiz without leaked correct answers, result, retake, and certificate unlock. |
+| `/student/payments` | Payment history with amounts, status, order/payment IDs, coupon discounts, and PDF receipts. |
+| `/student/wishlist` | Saved courses with remove, free enroll, and paid purchase actions. |
+| `/student/mock-tests` | Published tests with duration, question count, marks, best score, attempts, and marking scheme. |
+| `/student/mock-tests/:testId/start` | Timed attempt with server-saved answers, question navigator, and submit confirmation. |
+| `/student/mock-tests/:testId/results/:attemptId` | Score, pass/fail, counts, time taken, auto-submit badge, and full answer review. |
+| `/student/mock-tests/:testId/history` | All submitted attempts and review links. |
+| `/student/mock-tests/:testId/leaderboard` | Top 10 by best attempt with score, percentage, time, and date. |
+
+### Teacher
+
+| Route | Features |
+| --- | --- |
+| `/teacher/courses` | Course studio with status, content counts, edit/delete, and links to lessons, quizzes, and students. |
+| `/teacher/courses/new` | Create a course with title, category, INR price (`0` = free), description, cover URL, and published flag. |
+| `/teacher/courses/:courseId/edit` | Edit own course fields. |
+| `/teacher/courses/:courseId/lessons` | Create, edit, and delete lessons with text, video URL, material URL, and display order. |
+| `/teacher/courses/:courseId/quizzes` | Build quizzes with four options and exactly one correct answer per question. |
+| `/teacher/courses/:courseId/students` | Enrolled students with enrollment date, progress, and completion status. |
+| `/teacher/analytics` | Enrollment/completion/quiz summary, enrollments-per-course chart, and per-course performance table. |
+| `/teacher/mock-tests` | Create, edit, publish, and delete timed mock tests with custom marking schemes. |
+| `/teacher/mock-tests/:testId/questions` | Manage a four-option question bank with one correct answer per question. |
+
+### Admin
+
+| Route | Features |
+| --- | --- |
+| `/admin` | Platform counts for users, students, teachers, courses, enrollments, lessons, and quizzes. |
+| `/admin/users` | Searchable users with role badges, join dates, and delete action; self-delete is blocked. |
+| `/admin/courses` | Searchable course list with teacher, content counts, status, and delete action. |
+| `/admin/revenue` | Successful revenue, payment count, 30-day chart, per-course revenue, and recent orders. |
+| `/admin/coupons` | Create coupons with 1–100% discount, future expiry, and max uses; activate, deactivate, and delete. |
+
+## Tech stack and versions
+
+Versions below are the declared values in [`backend/pom.xml`](backend/pom.xml) and [`frontend/package.json`](frontend/package.json).
+
+### Backend
+
+| Component | Version / source |
+| --- | --- |
+| Java | `17` (`<java.version>`) |
+| Spring Boot parent | `3.4.5` |
+| Spring Web, Data JPA, Security, Validation | Managed by Spring Boot `3.4.5` |
+| MySQL Connector/J | Runtime; version managed by Spring Boot `3.4.5` |
+| H2 | Runtime; version managed by Spring Boot `3.4.5` |
+| JJWT (`api`, `impl`, `jackson`) | `0.12.6` |
+| OpenPDF | `1.3.30` |
+| Spring Boot Test, Spring Security Test | Test scope; managed by Spring Boot `3.4.5` |
+| Build plugin | `spring-boot-maven-plugin` |
+
+### Frontend
+
+| Package | Declared version |
+| --- | --- |
+| `react` | `^18.3.1` |
+| `react-dom` | `^18.3.1` |
+| `react-router-dom` | `^7.18.5` |
+| `axios` | `^1.7.9` |
+| `lucide-react` | `^0.468.0` |
+| `vite` | `^8.3.6` |
+| `@vitejs/plugin-react` | `^6.2.1` |
+| `tailwindcss` | `^3.4.17` |
+| `postcss` | `^8.4.49` |
+| `autoprefixer` | `^10.4.20` |
+| `playwright` | `^1.65.1` (dev dependency for screenshots) |
+
+Frontend config: Vite dev server on port `5173`; Tailwind with `darkMode: 'class'`; Axios base URL from `VITE_API_URL`, defaulting to `http://localhost:8080/api`.
 
 ## Project structure
 
-```
+```text
 lmsportal/
+├── README.md
+├── tools/
+│   └── screenshots.mjs              # dev-only Playwright screenshot generator
+├── screenshots/                     # 1440x900 PNG output
 ├── backend/
 │   ├── pom.xml
-│   └── src/main/
-│       ├── java/com/lms/
-│       │   ├── config/        # Security, JWT, CORS, data seeding
-│       │   ├── controller/    # REST controllers
-│       │   ├── dto/           # Request/response records
-│       │   ├── entity/        # JPA entities
-│       │   ├── exception/     # Global exception handler
-│       │   ├── repository/    # Spring Data repositories
-│       │   └── service/       # Business logic
-│       └── resources/
-│           ├── application.properties
-│           └── application-dev.properties
+│   └── src/
+│       ├── main/
+│       │   ├── java/com/lms/
+│       │   │   ├── config/          # Security, JWT, CORS, DataInitializer
+│       │   │   ├── controller/      # REST endpoints
+│       │   │   ├── dto/             # request/response records
+│       │   │   ├── entity/          # JPA entities
+│       │   │   ├── exception/       # API errors and global handler
+│       │   │   ├── repository/      # Spring Data repositories
+│       │   │   └── service/         # business rules
+│       │   └── resources/
+│       │       ├── application.properties
+│       │       └── application-dev.properties
+│       └── test/java/com/lms/service/
 └── frontend/
     ├── package.json
     ├── vite.config.js
     ├── tailwind.config.js
+    ├── postcss.config.js
+    ├── .env.example
+    ├── index.html
     └── src/
-        ├── api/               # Axios client and helpers
-        ├── components/        # Layout, navbar, shared UI
-        ├── context/           # Authentication context
+        ├── App.jsx                  # routes and role guards
+        ├── main.jsx                 # providers and router
+        ├── api/                     # Axios client, payments, coupons, helpers
+        ├── components/              # layout, navbar, cards, alerts, coupon field
+        ├── context/                 # AuthContext, ThemeContext
+        ├── hooks/                   # useCoupon
         └── pages/
-            ├── auth/          # Login, registration
-            ├── admin/         # Dashboard, users, courses
-            ├── teacher/       # Courses, lessons, quizzes, students
-            └── student/       # Dashboard, catalog, wishlist, course details, learning, quiz
+            ├── auth/                # login, register, forgot/reset password
+            ├── public/              # certificate verification
+            ├── student/
+            ├── teacher/
+            ├── admin/
+            └── Profile.jsx
 ```
 
-## Prerequisites
+## Database
 
-- **Java 17+** (`java -version`)
-- **Maven 3.9+** (`mvn -version`) — the project does not include a Maven wrapper
-- **Node.js 20.19+ or 22.12+** and npm (required by Vite 8)
-- **MySQL 8+** (only if you use the default profile)
+The default profile uses MySQL (`lms_db` by default). The `dev` profile uses a file-based H2 database at `./data/lms_dev`. Hibernate is configured with `ddl-auto=update`, so tables are created/updated on startup.
 
-## 1. Database setup (MySQL)
+All 20 JPA entities use `Long id` with `GenerationType.IDENTITY`. `Role` (`ADMIN`, `TEACHER`, `STUDENT`) and `PaymentStatus` (`CREATED`, `SUCCESS`, `FAILED`) are enums stored as strings, not tables.
 
-Create the database once. The backend can also create it automatically because the JDBC URL includes `createDatabaseIfNotExist=true`, but the MySQL user must have permission to do so.
+| Table | Key columns / notes |
+| --- | --- |
+| `users` | Unique `email`; `name`, BCrypt `password`, `role`, `created_at`. |
+| `courses` | `teacher_id` FK, `title`, `description`, `category`, `image_url`, `price` (paise-equivalent long; `0` = free), `published`, `created_at`. |
+| `lessons` | `course_id` FK, `title`, `content`, `video_url`, `material_url`, `lesson_order`. |
+| `enrollments` | `student_id` + `course_id` unique; `enrolled_at`, `completed`, `completed_at`, unique `certificate_code`. |
+| `lesson_progress` | `student_id` + `lesson_id` unique; `completed`, `completed_at`. |
+| `coupons` | Unique `code` (uppercased), `discount_percent`, `expires_at`, `max_uses`, `used_count`, `active`, `created_at`. |
+| `quizzes` | `course_id` FK, `title`, `description`, `passing_score`. |
+| `questions` | `quiz_id` FK, `text`, `question_order`. |
+| `question_options` | `question_id` FK, `text`, `correct`, `option_order`. |
+| `quiz_attempts` | `student_id` + `quiz_id` FKs, `score`, `passed`, `correct_answers`, `total_questions`, `attempted_at`. |
+| `reviews` | `student_id` + `course_id` unique, `rating`, `comment`, `created_at`. |
+| `wishlists` | `student_id` + `course_id` unique, `created_at`. |
+| `notifications` | `user_id` FK, `message`, `type` (`ENROLLMENT`, `QUIZ_PASSED`, `CERTIFICATE`), `is_read`, `created_at`. |
+| `password_reset_tokens` | Unique `token`, `user_id` FK, `expires_at`, `used`. |
+| `payments` | Unique `razorpay_order_id`; `student_id` + `course_id` FKs, `razorpay_payment_id`, `amount` (paise), `coupon_code`, `original_amount_paise`, `discount_paise`, `coupon_usage_recorded`, `status`, `created_at`. |
+| `mock_tests` | `teacher_id` FK, `title`, `description`, `category`, `duration_minutes`, `total_marks`, `marks_per_correct`, `negative_marks`, `published`, `created_at`. |
+| `mock_questions` | `mock_test_id` FK, `text`, `question_order`. |
+| `mock_options` | `question_id` FK, `text`, `correct`, `option_order`. |
+| `mock_attempts` | `student_id` + `mock_test_id` FKs, `started_at`, `submitted_at`, `status`, `score`, `total_marks`, `passed`, counts, `time_taken_seconds`. |
+| `mock_answers` | `attempt_id` FK, snapshots of question/option text and IDs, `correct`, `answered`, `marks_awarded`. |
+
+`mock_answers.question_id`, `selected_option_id`, and `correct_option_id` are snapshot `Long` columns, not JPA foreign keys.
+
+### Entity relationships
+
+```mermaid
+erDiagram
+    users ||--o{ courses : teaches
+    users ||--o{ enrollments : enrolls
+    users ||--o{ lesson_progress : progresses
+    users ||--o{ quiz_attempts : attempts
+    users ||--o{ reviews : writes
+    users ||--o{ wishlists : saves
+    users ||--o{ notifications : receives
+    users ||--o{ password_reset_tokens : resets
+    users ||--o{ payments : makes
+    users ||--o{ mock_tests : authors
+    users ||--o{ mock_attempts : takes
+
+    courses ||--o{ lessons : contains
+    courses ||--o{ quizzes : contains
+    courses ||--o{ enrollments : has
+    courses ||--o{ reviews : receives
+    courses ||--o{ wishlists : appears_in
+    courses ||--o{ payments : purchased_by
+
+    lessons ||--o{ lesson_progress : tracked_by
+    quizzes ||--o{ questions : contains
+    quizzes ||--o{ quiz_attempts : has
+    questions ||--o{ question_options : offers
+
+    coupons ||--o{ payments : discounts
+
+    mock_tests ||--o{ mock_questions : contains
+    mock_tests ||--o{ mock_attempts : has
+    mock_questions ||--o{ mock_options : offers
+    mock_attempts ||--o{ mock_answers : records
+```
+
+`coupons` relates to `payments` through the `payments.coupon_code` string rather than a JPA foreign key; the diagram shows the logical link.
+
+## API reference
+
+All paths are relative to `http://localhost:8080`. Roles follow `SecurityConfig` and controller-level `@PreAuthorize` rules.
+
+### Public and authentication
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/register` | Register a student |
+| `POST` | `/api/auth/login` | Authenticate and return a JWT |
+| `POST` | `/api/auth/forgot-password` | Issue a password-reset token |
+| `POST` | `/api/auth/reset-password` | Reset a password using a token |
+| `GET` | `/api/auth/me` | Current user (requires a valid JWT in practice) |
+| `GET` | `/api/certificates/verify/{code}` | Public certificate verification |
+
+### Shared authenticated
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/courses` | Browse published courses (`search`, `category`, `sort`, `page`, `size`) |
+| `GET` | `/api/courses/categories` | List published categories |
+| `GET` | `/api/courses/{courseId}` | Course details (unpublished courses hidden from non-owners) |
+| `GET` | `/api/courses/{courseId}/reviews` | Review summary and viewer's review flag |
+| `GET` | `/api/profile` | Get my profile |
+| `PUT` | `/api/profile` | Update my display name |
+| `PUT` | `/api/profile/password` | Change my password |
+| `GET` | `/api/notifications` | My notifications |
+| `GET` | `/api/notifications/unread-count` | My unread count |
+| `PUT` | `/api/notifications/{notificationId}/read` | Mark one notification read |
+| `PUT` | `/api/notifications/read-all` | Mark all my notifications read |
+
+### Admin
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/stats` | Platform counts |
+| `GET` | `/api/admin/users` | List users |
+| `DELETE` | `/api/admin/users/{userId}` | Delete user (self-delete blocked) |
+| `GET` | `/api/admin/courses` | List all courses |
+| `DELETE` | `/api/admin/courses/{courseId}` | Delete course |
+| `POST` | `/api/admin/coupons` | Create coupon |
+| `GET` | `/api/admin/coupons` | List coupons |
+| `POST` | `/api/admin/coupons/{couponId}/activate` | Activate coupon |
+| `POST` | `/api/admin/coupons/{couponId}/deactivate` | Deactivate coupon |
+| `DELETE` | `/api/admin/coupons/{couponId}` | Delete coupon |
+| `GET` | `/api/admin/revenue` | Revenue overview |
+| `GET` | `/api/admin/revenue/summary` | Revenue summary |
+| `GET` | `/api/admin/revenue/courses` | Revenue by course |
+| `GET` | `/api/admin/revenue/daily` | Daily revenue |
+| `GET` | `/api/admin/revenue/recent` | Recent payments |
+
+### Teacher
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/teacher/courses` | My courses |
+| `POST` | `/api/teacher/courses` | Create course |
+| `PUT` | `/api/teacher/courses/{courseId}` | Update own course |
+| `DELETE` | `/api/teacher/courses/{courseId}` | Delete own course |
+| `GET` | `/api/teacher/courses/{courseId}/lessons` | Lessons in own course |
+| `POST` | `/api/teacher/courses/{courseId}/lessons` | Add lesson |
+| `PUT` | `/api/teacher/lessons/{lessonId}` | Update lesson |
+| `DELETE` | `/api/teacher/lessons/{lessonId}` | Delete lesson |
+| `GET` | `/api/teacher/courses/{courseId}/quizzes` | Quizzes in own course |
+| `POST` | `/api/teacher/courses/{courseId}/quizzes` | Create quiz |
+| `PUT` | `/api/teacher/quizzes/{quizId}` | Update quiz |
+| `DELETE` | `/api/teacher/quizzes/{quizId}` | Delete quiz |
+| `GET` | `/api/teacher/courses/{courseId}/students` | Enrolled students and progress |
+| `GET` | `/api/teacher/analytics/courses` | Per-course analytics |
+| `GET` | `/api/teacher/mock-tests` | My mock tests |
+| `GET` | `/api/teacher/mock-tests/{testId}` | Mock-test detail |
+| `POST` | `/api/teacher/mock-tests` | Create mock test |
+| `PUT` | `/api/teacher/mock-tests/{testId}` | Update own mock test |
+| `DELETE` | `/api/teacher/mock-tests/{testId}` | Delete own mock test |
+| `POST` | `/api/teacher/mock-tests/{testId}/questions` | Add question |
+| `PUT` | `/api/teacher/mock-tests/{testId}/questions/{questionId}` | Update question |
+| `DELETE` | `/api/teacher/mock-tests/{testId}/questions/{questionId}` | Delete question |
+
+### Student
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/courses/{courseId}/enroll` | Enroll in a free published course |
+| `GET` | `/api/student/courses` | My enrollments and progress |
+| `GET` | `/api/student/courses/{courseId}/learning` | Lessons, quizzes, and progress for an enrolled course |
+| `POST` | `/api/student/lessons/{lessonId}/complete` | Mark lesson complete |
+| `GET` | `/api/student/quizzes/{quizId}` | Quiz without correct answers |
+| `POST` | `/api/student/quizzes/{quizId}/attempts` | Submit quiz answers |
+| `GET` | `/api/student/wishlist` | My wishlist |
+| `POST` | `/api/student/wishlist/{courseId}` | Add to wishlist |
+| `DELETE` | `/api/student/wishlist/{courseId}` | Remove from wishlist |
+| `POST` | `/api/student/courses/{courseId}/reviews` | Create review |
+| `PUT` | `/api/student/courses/{courseId}/reviews` | Edit own review |
+| `GET` | `/api/student/courses/{courseId}/certificate` | Download PDF certificate |
+| `GET` | `/api/student/mock-tests` | Published mock tests |
+| `POST` | `/api/student/mock-tests/{testId}/attempts` | Start or resume an attempt |
+| `PUT` | `/api/student/mock-attempts/{attemptId}/answers/{questionId}` | Save one answer |
+| `POST` | `/api/student/mock-attempts/{attemptId}/submit` | Submit an attempt |
+| `GET` | `/api/student/mock-attempts/{attemptId}/result` | Attempt result |
+| `GET` | `/api/student/mock-tests/{testId}/attempts` | My attempt history |
+| `GET` | `/api/student/mock-tests/{testId}/leaderboard` | Top-10 leaderboard |
+| `POST` | `/api/student/coupons/validate` | Validate a coupon for a course |
+| `GET` | `/api/student/payments` | My payment history |
+| `GET` | `/api/student/payments/{paymentId}/receipt` | Download successful-payment receipt |
+| `POST` | `/api/student/payments/create-order` | Create Razorpay order or direct-enroll at 100% discount |
+| `POST` | `/api/student/payments/verify` | Verify signature, mark success, and enroll |
+
+## Security design
+
+### JWT and sessions
+
+- `POST /api/auth/login` returns a JWT signed with HMAC SHA-256 via JJWT `0.12.6`.
+- Claims: subject = email, `role`, `userId`, issued-at, and expiration. Default lifetime is `86400000` ms (24 hours), overridable with `JWT_EXPIRATION_MS`.
+- Clients send `Authorization: Bearer <token>`; the JWT filter loads the user and sets Spring Security authorities.
+- Sessions are stateless; CSRF is disabled because authentication is token-based.
+- Passwords are hashed with `BCryptPasswordEncoder`. `CustomUserDetailsService` adds `ROLE_` authorities from the stored role.
+- CORS origins come from `CORS_ALLOWED_ORIGIN`; `Content-Disposition` is exposed for PDF downloads.
+- Errors are JSON: `401` for missing/invalid authentication and `403` for forbidden access.
+
+### Role checks
+
+- URL rules protect `/api/admin/**`, `/api/teacher/**`, and `/api/student/**`.
+- `@EnableMethodSecurity` plus controller-level `@PreAuthorize` adds explicit `ADMIN`/`STUDENT` checks on admin coupon/revenue and student coupon/payment controllers.
+- The frontend mirrors this with `ProtectedRoute` per role, but the backend remains the source of truth.
+
+### IDOR and ownership protection
+
+Services re-check ownership using the authenticated user, not client-supplied IDs:
+
+- Teachers can update/delete only their own courses, lessons, quizzes, mock tests, questions, and can view only their own students (`requireOwnedCourse`, `requireOwnedTest`).
+- Students can access only their own enrollments, quiz/mock attempts, notifications, wishlist, and receipts (`requireEnrollment`, `requireOwnedAttempt`, `markRead`, `generateReceipt`).
+- Reviews are looked up by `(studentId, courseId)`; only enrolled students may review.
+- Admins cannot delete their own account.
+- Certificate PDFs are generated only after server-side completion checks.
+
+### Razorpay payments
+
+- `RazorpayOrderClient` creates orders through `https://api.razorpay.com/v1/orders` using `amount` in paise, `INR`, `receipt`, and `payment_capture=1`.
+- `PaymentService.verifyPayment` first loads the payment by Razorpay order ID and verifies that it belongs to the current student.
+- `RazorpaySignatureVerifier.isValid` computes HMAC-SHA256 over `orderId + "|" + paymentId` with the configured secret, converts the digest to lowercase hex, and compares it with the returned signature using `MessageDigest.isEqual` (constant-time, case-insensitive input).
+- Invalid signatures mark non-success payments as `FAILED` and return an error; valid signatures mark the payment `SUCCESS`, enroll the student, and record coupon usage exactly once.
+- Receipts are only generated for successful payments owned by the caller.
+
+### Mock tests
+
+- The UI countdown is not authoritative. The deadline is `startedAt + durationMinutes + 15s` grace (`SUBMISSION_GRACE_SECONDS = 15`).
+- Late answer saves and submissions finalize the attempt as `AUTO_SUBMITTED`; the score uses saved answers only when still within the deadline and caps time at the configured duration.
+- Scoring, negative marks, and the `40.0%` pass threshold (`PASS_PERCENTAGE`) are server-side.
+- Answer options are validated as belonging to the question, and `requireOwnedAttempt` prevents reading or submitting another student's attempt.
+
+### Coupons
+
+- Codes are trimmed and uppercased, unique, and must have discount `1..100`, `maxUses >= 1`, and a future expiry.
+- Validation checks that the course is published and paid, the student is not already enrolled, the coupon exists and is active, has not expired, and has remaining uses.
+- The server recalculates the final price; discounts are derived from the course price, never trusted from the client.
+- Usage is incremented atomically only once per successful payment through `couponUsageRecorded`; a 100% discount enrolls directly without Razorpay.
+
+## Setup
+
+### Prerequisites
+
+- JDK 17 or newer
+- Maven 3.9+ (no Maven wrapper is included)
+- MySQL 8 for the default profile (or use the H2 `dev` profile)
+- Node.js and npm
+
+### 1. MySQL
+
+Start MySQL and create the application database/user as appropriate for your local policy. The default JDBC URL uses database `lms_db` with `createDatabaseIfNotExist=true`.
 
 ```sql
-CREATE DATABASE lms_db
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
+CREATE DATABASE IF NOT EXISTS lms_db
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-The default configuration in `backend/src/main/resources/application.properties` is:
-
-```
-spring.datasource.url=${DB_URL:jdbc:mysql://localhost:3306/lms_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8}
-spring.datasource.username=${DB_USERNAME:root}
-spring.datasource.password=${DB_PASSWORD:}
-```
-
-The project does not ship with a database password. You must set `DB_PASSWORD` to your MySQL password before starting the backend. For the local database created above, this is the password for your `root` user.
-
-Set it in your shell before running the backend:
-
-**PowerShell:**
-
-```powershell
-$env:DB_PASSWORD = "your_mysql_password"
-```
-
-**Command Prompt:**
-
-```bat
-set DB_PASSWORD=your_mysql_password
-```
-
-**macOS/Linux:**
+Provide database credentials through environment variables; keep real values outside source control:
 
 ```bash
-export DB_PASSWORD=your_mysql_password
+export DB_URL='jdbc:mysql://localhost:3306/lms_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8'
+export DB_USERNAME='<your database user>'
+export DB_PASSWORD='<your database password>'
 ```
 
-Other supported environment variables:
+On Windows PowerShell, use `$env:DB_URL = '...'` etc.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DB_URL` | `jdbc:mysql://localhost:3306/lms_db?...` | JDBC URL |
-| `DB_USERNAME` | `root` | Database user |
-| `DB_PASSWORD` | none — required | Database password (for example, `your_mysql_password`) |
-| `SERVER_PORT` | `8080` | Backend port |
-| `JWT_SECRET` | built-in dev secret | JWT signing key — **change in production** |
-| `JWT_EXPIRATION_MS` | `86400000` | Token lifetime (24 hours) |
-| `CORS_ALLOWED_ORIGIN` | `http://localhost:5173` | Permitted frontend origin |
+### 2. Backend
 
-Tables are created/updated automatically by Hibernate (`spring.jpa.hibernate.ddl-auto=update`). Seed data is ensured on every startup without deleting existing records. Base users, enrollments and progress are reused when already present, and each additional course is inserted by title only if it is missing.
-
-## 2. Run the backend
-
-From the project root:
+From `backend/`:
 
 ```bash
-cd backend
 mvn spring-boot:run
 ```
 
-On Windows PowerShell, if Maven is not on `PATH`, use the full path to `mvn.cmd`.
-
-The API starts at **http://localhost:8080** with context path `/api`. Verify it is up with a login request:
-
-```powershell
-Invoke-RestMethod -Uri http://localhost:8080/api/auth/login -Method Post `
-  -ContentType "application/json" `
-  -Body '{"email":"admin@lms.com","password":"admin123"}'
-```
-
-Or with curl:
+Optional H2 profile (no MySQL required; values shown are settings, not secrets):
 
 ```bash
-curl -X POST http://localhost:8080/api/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"admin@lms.com","password":"admin123"}'
-```
-
-### Optional: run without MySQL (H2 dev profile)
-
-A separate profile uses an H2 file database so you can try the app without installing/configuring MySQL:
-
-```bash
-cd backend
 mvn spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-- Data is stored in `backend/data/lms_dev.*`.
-- H2 console: **http://localhost:8080/h2-console** (JDBC URL `jdbc:h2:file:./data/lms_dev`, user `sa`, empty password).
-- To reset the dev database, stop the backend and delete the `backend/data` directory; it will be reseeded on the next start.
-- The `dev` profile is for local evaluation only. The default profile uses MySQL.
+Relevant backend environment variables:
 
-## 3. Run the frontend
+| Variable | Purpose |
+| --- | --- |
+| `SERVER_PORT` | API port (default `8080`) |
+| `DB_URL` | JDBC URL (default MySQL `lms_db`) |
+| `DB_USERNAME` | Database user |
+| `DB_PASSWORD` | Database password |
+| `JWT_SECRET` | JWT signing secret |
+| `JWT_EXPIRATION_MS` | Token lifetime in milliseconds |
+| `CORS_ALLOWED_ORIGIN` | Comma-separated allowed frontend origins |
+| `FRONTEND_BASE_URL` | Frontend URL used in generated links |
+| `RAZORPAY_KEY_ID` | Razorpay key ID |
+| `RAZORPAY_KEY_SECRET` | Razorpay key secret |
 
-In a second terminal:
+Razorpay checkout will refuse to create an order when its credentials are blank/unresolved; local browsing, free enrollment, and coupon validation still work.
+
+### 3. Frontend
+
+From `frontend/`:
 
 ```bash
-cd frontend
 npm install
+cp .env.example .env   # optional; contains only VITE_API_URL
 npm run dev
 ```
 
-Open **http://localhost:5173**.
+`.env.example` contains only:
 
-The frontend calls `http://localhost:8080/api` by default. To use a different API URL, create `frontend/.env`:
-
-```
+```text
 VITE_API_URL=http://localhost:8080/api
 ```
 
-A ready-to-copy example is provided in `frontend/.env.example`.
+Open `http://localhost:5173`. For a production build, set `VITE_API_URL` at build time and run `npm run build`.
 
-## Default logins
+### 4. Screenshots
 
-The seeder creates these accounts on first startup:
-
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@lms.com` | `admin123` |
-| Teacher | `teacher1@lms.com` | `teacher123` |
-| Teacher | `teacher2@lms.com` | `teacher123` |
-| Student | `student1@lms.com` | `student123` |
-| Student | `student2@lms.com` | `student123` |
-| Student | `student3@lms.com` | `student123` |
-
-The login screen also has **Student / Teacher / Admin** demo buttons that fill in these credentials.
-
-### Seeded content
-
-- **Java Spring Boot Masterclass** — Priya Sharma, 3 lessons, 1 quiz (student1 enrolled with 1 lesson completed)
-- **Modern React & Tailwind CSS** — Marcus Chen, 3 lessons, 1 quiz (student2 enrolled)
-- **Data Structures Essentials** — Priya Sharma, 3 lessons, 1 quiz
-- **20 additional courses** split across all 10 categories (2 per category), each with 4 lessons, 1 quiz and 5 questions, assigned across the two teachers
-- Additional courses include Python, JavaScript, MERN, responsive design, operating systems, networking, Pandas, analytics SQL, machine learning, generative AI, MySQL, database design, AWS, Docker/Kubernetes, Android, Flutter, cybersecurity, ethical hacking, workplace communication and interview preparation
-- Sample enrollments and progress so **My Courses** and the admin/teacher dashboards are populated immediately
-- Three idempotent sample reviews: Aarav on Java Spring Boot Masterclass (5), Sofia on Modern React & Tailwind CSS (5), and Aarav on Data Structures Essentials (4)
-- Pricing: 7 beginner courses are free and the other 16 are paid (about 70%); paid courses range from 399 to 1499 INR
-- Existing records are preserved, and duplicate titles, enrollments and reviews are skipped on restart; course prices are re-synced from the seed catalog by title on every startup
-
-## Main API endpoints
-
-All endpoints are prefixed with `/api`. Protected endpoints require `Authorization: Bearer <token>`.
-
-| Method | Path | Access | Description |
-| --- | --- | --- | --- |
-| POST | `/auth/register` | Public | Register a student |
-| POST | `/auth/login` | Public | Login and receive a JWT |
-| GET | `/auth/me` | Authenticated | Current user profile |
-| GET | `/notifications` | Authenticated | My notifications, newest first |
-| GET | `/notifications/unread-count` | Authenticated | Unread notification count |
-| PUT | `/notifications/{id}/read` | Authenticated | Mark one notification as read |
-| PUT | `/notifications/read-all` | Authenticated | Mark all my notifications as read |
-| GET | `/courses?page=0&size=12&search=&category=&sort=` | Authenticated | Browse published courses (paged: returns `content`, `totalPages`, `totalElements`); `sort` is `newest`, `rating` or `popular` |
-| GET | `/courses/categories` | Authenticated | List categories |
-| GET | `/courses/{id}` | Authenticated | Course details with average rating and review count |
-| GET | `/courses/{id}/reviews` | Authenticated | Review summary, review list and the current student's review |
-| POST | `/courses/{id}/enroll` | Student | Enroll in a course |
-| GET | `/student/courses` | Student | My enrolled courses with progress |
-| GET | `/student/wishlist` | Student | List saved courses |
-| POST/DELETE | `/student/wishlist/{courseId}` | Student | Save/remove a course from the wishlist |
-| POST/PUT | `/student/courses/{id}/reviews` | Student | Create or edit the enrolled student's review |
-| GET | `/student/courses/{id}/learning` | Student | Lessons, quizzes and progress |
-| POST | `/student/lessons/{id}/complete` | Student | Mark a lesson complete |
-| GET | `/student/quizzes/{id}` | Student | Quiz questions (without answers) |
-| POST | `/student/quizzes/{id}/attempts` | Student | Submit answers and get score |
-| GET | `/student/courses/{id}/certificate` | Student | Download PDF certificate |
-| GET | `/teacher/courses` | Teacher | My courses |
-| POST/PUT/DELETE | `/teacher/courses[...]` | Teacher | Course CRUD |
-| GET/POST/PUT/DELETE | `/teacher/lessons[...]` | Teacher | Lesson CRUD |
-| GET/POST/PUT/DELETE | `/teacher/quizzes[...]` | Teacher | Quiz CRUD |
-| GET | `/teacher/courses/{id}/students` | Teacher | Enrolled students and progress |
-| GET | `/admin/stats` | Admin | Dashboard counts |
-| GET/DELETE | `/admin/users[...]` | Admin | List/delete users |
-| GET/DELETE | `/admin/courses[...]` | Admin | List/delete courses |
-
-Errors use a consistent JSON shape, for example:
-
-```json
-{
-  "timestamp": "2026-11-05T12:00:00",
-  "status": 400,
-  "error": "Bad Request",
-  "message": "Passwords do not match",
-  "path": "/api/auth/register"
-}
-```
-
-## Certificates
-
-A certificate is generated when:
-
-1. The student is enrolled in the course.
-2. Every lesson in the course is marked complete.
-3. Every quiz in the course has been passed (score ≥ the quiz pass mark).
-
-The PDF includes the student name, course name, completion date, and a unique certificate code. Completion state and the certificate code are stored in the database.
-
-## Production build
-
-### Backend
-
-```bash
-cd backend
-mvn clean package
-java -jar target/lms-backend-1.0.0.jar
-```
-
-The default (MySQL) configuration is used. Start it with the `dev` profile if needed:
-
-```bash
-java -jar target/lms-backend-1.0.0.jar --spring.profiles.active=dev
-```
-
-### Frontend
+With both servers running:
 
 ```bash
 cd frontend
-npm run build
-npm run preview
+npx playwright install chromium
+npm run screenshots
 ```
 
-The production bundle is written to `frontend/dist`. Serve it with any static web server and set `VITE_API_URL` at build time to your deployed API URL.
+PNG files are written to the repository-level `screenshots/` directory.
 
-## Troubleshooting
+## Secrets and `secrets.properties`
 
-- **`Access denied for user 'root'@'localhost'`** — set `DB_PASSWORD` to your real MySQL password before starting the backend.
-- **`Unknown database 'lms_db'`** — create the database or confirm the MySQL user can create databases.
-- **CORS error in the browser** — make sure the frontend runs on `http://localhost:5173`, or set `CORS_ALLOWED_ORIGIN` to the URL you use.
-- **Blank page after login / 401 responses** — tokens expire after 24 hours; sign out and sign in again.
-- **Port already in use** — stop the process using port 8080/5173, or set `SERVER_PORT` and update `VITE_API_URL` accordingly.
-- **Vite version error on install** — use Node.js 20.19+ or 22.12+.
-- **Want a clean MySQL demo database** — stop the backend, run `DROP DATABASE lms_db; CREATE DATABASE lms_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`, then restart it. Seed data is recreated automatically.
-- **Want a clean demo database (H2 dev profile)** — stop the backend, delete `backend/data`, and restart.
+This repository **does not** contain a `secrets.properties` file, and `application.properties` has **no** `spring.config.import` for one. Spring Boot does not automatically load a file named `secrets.properties`, so this project does not currently read it.
 
-## Security notes
+Configuration values are supplied through `${ENV_VAR:...}` placeholders in `backend/src/main/resources/application.properties`, backed by the environment variables listed above. For local development you may provide environment variables directly, or create an untracked local config file and wire it in yourself via `spring.config.import` / an additional config location. Never commit real passwords, JWT signing secrets, Razorpay keys, or Razorpay secrets.
 
-- Change `JWT_SECRET` and the seeded account passwords before deploying.
-- No database password or Razorpay key is committed to the project; provide them through `DB_PASSWORD`, `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. If keys were ever committed, rotate them before deploying.
-- Passwords are stored as BCrypt hashes.
-- Quiz correct answers are validated only on the server.
+This README and the screenshot tooling intentionally contain placeholders only. Demo passwords exist solely in the seeder, which the screenshot script reads at runtime.
+
+## Demo accounts
+
+`DataInitializer` creates the following accounts. Passwords are shown as placeholders here; read the existing seeder (`backend/src/main/java/com/lms/config/DataInitializer.java`) for the local demo values.
+
+| Role | Email | Seeded name | Password |
+| --- | --- | --- | --- |
+| ADMIN | `admin@lms.com` | LMS Administrator | `<seeded demo password>` |
+| TEACHER | `teacher1@lms.com` | Priya Sharma | `<seeded demo password>` |
+| TEACHER | `teacher2@lms.com` | Marcus Chen | `<seeded demo password>` |
+| STUDENT | `student1@lms.com` | Aarav Mehta | `<seeded demo password>` |
+| STUDENT | `student2@lms.com` | Sofia Ramirez | `<seeded demo password>` |
+| STUDENT | `student3@lms.com` | Daniel Okafor | `<seeded demo password>` |
+
+The seeder also creates three courses, enrollments, reviews, published mock tests, and seeded mock attempts, so the dashboard, catalog, payments, mock-test history, and result pages have data immediately.
+
+## Tests and verification
+
+### Backend
+
+From `backend/`:
+
+```bash
+mvn test
+```
+
+The suite has 12 service test classes (68 tests) covering analytics, certificates, coupons, enrollment, mock tests, password reset, payments, profiles, quizzes, Razorpay order creation, Razorpay signature verification, and teacher analytics.
+
+### Frontend
+
+From `frontend/`:
+
+```bash
+npm run build
+```
+
+### Screenshots
+
+From `frontend/`, with the app running:
+
+```bash
+npm run screenshots
+```
